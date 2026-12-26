@@ -1,0 +1,36 @@
+import { useEffect, useMemo, useState } from 'react'
+import Dexie, { type Table } from 'dexie'
+import './index.css'
+
+type GameStatus = 'playing' | 'planned' | 'completed' | 'paused'
+type Intensity = 'blue' | 'green' | 'yellow' | 'orange' | 'red'
+type Game = { id: string; title: string; status: GameStatus; updatedAt: number }
+type Moment = { id: string; gameId: string; rawText: string; intensity?: Intensity; tags: string[]; capturedAt: number; status: 'captured' | 'enriched' }
+
+class GameEmotionDB extends Dexie {
+  games!: Table<Game, string>
+  moments!: Table<Moment, string>
+  constructor() { super('gameemotion'); this.version(1).stores({ games: 'id, title, updatedAt', moments: 'id, gameId, capturedAt, status' }) }
+}
+const db = new GameEmotionDB()
+const palette: { value: Intensity; label: string; color: string }[] = [
+  { value: 'blue', label: '平静', color: '#6d9ee8' }, { value: 'green', label: '温暖', color: '#6fb98f' }, { value: 'yellow', label: '微妙', color: '#e7c45b' }, { value: 'orange', label: '压迫', color: '#ed9b58' }, { value: 'red', label: '震撼', color: '#df6d73' },
+]
+
+function App() {
+  const [games, setGames] = useState<Game[]>([]); const [moments, setMoments] = useState<Moment[]>([]); const [activeGameId, setActiveGameId] = useState(''); const [draft, setDraft] = useState(''); const [intensity, setIntensity] = useState<Intensity>(); const [newGame, setNewGame] = useState(''); const [view, setView] = useState<'capture' | 'timeline'>('capture'); const [saved, setSaved] = useState(false)
+  const refresh = async () => { const [nextGames, nextMoments] = await Promise.all([db.games.orderBy('updatedAt').reverse().toArray(), db.moments.orderBy('capturedAt').reverse().toArray()]); setGames(nextGames); setMoments(nextMoments); if (!activeGameId && nextGames[0]) setActiveGameId(nextGames[0].id) }
+  useEffect(() => { refresh() }, [])
+  const activeGame = games.find((game) => game.id === activeGameId); const activeMoments = useMemo(() => moments.filter((moment) => moment.gameId === activeGameId), [moments, activeGameId])
+  const createGame = async () => { const title = newGame.trim(); if (!title) return; const game = { id: crypto.randomUUID(), title, status: 'playing' as const, updatedAt: Date.now() }; await db.games.add(game); setNewGame(''); setActiveGameId(game.id); await refresh() }
+  const saveMoment = async () => { if (!draft.trim() || !activeGameId) return; await db.moments.add({ id: crypto.randomUUID(), gameId: activeGameId, rawText: draft.trim(), intensity, tags: [], capturedAt: Date.now(), status: 'captured' }); setDraft(''); setIntensity(undefined); setSaved(true); window.setTimeout(() => setSaved(false), 1800); await refresh() }
+  const exportJson = () => { const blob = new Blob([JSON.stringify({ version: 1, exportedAt: new Date().toISOString(), games, moments }, null, 2)], { type: 'application/json' }); const url = URL.createObjectURL(blob); const anchor = document.createElement('a'); anchor.href = url; anchor.download = 'gameemotion-export.json'; anchor.click(); URL.revokeObjectURL(url) }
+  return <div className="app-shell">
+    <aside className="sidebar"><div className="brand"><div className="brand-mark">G</div><div><strong>GameEmotion</strong><span>游戏体验记录</span></div></div><div className="side-label">工作区</div><button className={view === 'capture' ? 'nav active' : 'nav'} onClick={() => setView('capture')}>✦ 快速记录</button><button className={view === 'timeline' ? 'nav active' : 'nav'} onClick={() => setView('timeline')}>◷ 时间线</button><button className="nav" onClick={exportJson}>⇩ 导出数据</button><div className="side-label game-label">我的游戏</div><div className="game-list">{games.map((game) => <button key={game.id} className={game.id === activeGameId ? 'game-item selected' : 'game-item'} onClick={() => { setActiveGameId(game.id); setView('capture') }}><span className="game-dot" />{game.title}<small>{moments.filter((m) => m.gameId === game.id).length}</small></button>)}</div><div className="new-game"><input value={newGame} onChange={(e) => setNewGame(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && createGame()} placeholder="添加游戏..." /><button onClick={createGame}>+</button></div><div className="privacy-note"><span>▣</span><div><b>本地优先</b><br />数据保存在当前浏览器</div></div></aside>
+    <main className="main-content"><header className="topbar"><div><span className="eyebrow">{view === 'capture' ? 'PLAY MODE' : 'REFLECT'}</span><h1>{view === 'capture' ? '留下这一刻' : '回看你的体验'}</h1></div><div className="header-actions"><span className="offline"><i /> 离线可用</span><button className="icon-button">⚙</button></div></header>
+      {!activeGame ? <section className="empty-state"><div className="empty-icon">✦</div><h2>先添加一款正在体验的游戏</h2><p>GameEmotion 会记住你的当前游戏，让每次记录都更快。</p></section> : view === 'capture' ? <><section className="context-card"><div className="context-game"><div className="cover-placeholder">{activeGame.title.slice(0, 1)}</div><div><span className="eyebrow">当前游戏</span><h2>{activeGame.title}</h2><span className="session">● 正在游玩 · 本次会话</span></div></div><span className="moment-count">已记录 {activeMoments.length} 条</span></section><section className="capture-card"><div className="capture-head"><span className="eyebrow">QUICK CAPTURE</span><span className="hint">不必完整，先留下来</span></div><textarea autoFocus value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && (e.ctrlKey || e.metaKey) && saveMoment()} placeholder="刚刚发生了什么？想到什么就写什么……" /><div className="capture-bottom"><div className="emotion-picker"><span>此刻的感觉</span>{palette.map((item) => <button key={item.value} title={item.label} aria-label={item.label} className={intensity === item.value ? 'emotion selected' : 'emotion'} style={{ '--emotion-color': item.color } as React.CSSProperties} onClick={() => setIntensity(intensity === item.value ? undefined : item.value)} />)}</div><button className="save-button" onClick={saveMoment}>保存这一刻 <span>⌘ ↵</span></button></div></section>{saved && <div className="toast">已保存，继续去体验吧</div>}<section className="recent-section"><div className="section-heading"><div><span className="eyebrow">RECENT MOMENTS</span><h3>最近的记录</h3></div><button onClick={() => setView('timeline')}>查看全部 →</button></div>{activeMoments.slice(0, 3).map((moment) => <MomentCard key={moment.id} moment={moment} />)}{activeMoments.length === 0 && <div className="first-moment">你的第一条记录会出现在这里。</div>}</section></> : <section className="timeline-section"><div className="timeline-header">{activeMoments.length} 条记录</div>{activeMoments.map((moment) => <MomentCard key={moment.id} moment={moment} />)}</section>}
+    </main></div>
+}
+function MomentCard({ moment }: { moment: Moment }) { const tone = palette.find((item) => item.value === moment.intensity); return <article className="moment-card"><div className="moment-marker" style={{ background: tone?.color ?? '#b8b5ad' }} /><div className="moment-body"><p>{moment.rawText}</p><div className="moment-meta"><span>{new Date(moment.capturedAt).toLocaleString('zh-CN', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>{tone && <span className="tone-label" style={{ color: tone.color }}>● {tone.label}</span>}<span className="pending">待整理</span></div></div><button className="more">···</button></article> }
+export default App
+
